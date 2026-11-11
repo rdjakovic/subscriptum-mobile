@@ -2,21 +2,35 @@
   "name": "subscriptiontrackermobile",
   "version": "1.0.0",
   "main": "index.ts",
+  "packageManager": "pnpm@10.32.1",
   "dependencies": {
+    "@expo-google-fonts/fraunces": "^0.4.1",
+    "@expo-google-fonts/ibm-plex-mono": "^0.4.1",
+    "@react-native-async-storage/async-storage": "2.2.0",
+    "date-fns": "^4.4.0",
     "expo": "~56.0.11",
+    "expo-device": "~56.0.4",
+    "expo-font": "~56.0.6",
+    "expo-notifications": "~56.0.17",
     "expo-status-bar": "~56.0.4",
     "react": "19.2.3",
-    "react-native": "0.85.3"
+    "react-dom": "19.2.3",
+    "react-native": "0.85.3",
+    "react-native-safe-area-context": "~5.7.0",
+    "react-native-web": "^0.21.2",
+    "zustand": "^5.0.14"
   },
   "devDependencies": {
     "@types/react": "~19.2.2",
-    "typescript": "~6.0.3"
+    "typescript": "~6.0.3",
+    "vitest": "^4.1.12"
   },
   "scripts": {
     "start": "expo start",
     "android": "expo start --android",
     "ios": "expo start --ios",
-    "web": "expo start --web"
+    "web": "expo start --web",
+    "test": "vitest run"
   },
   "private": true
 }
