@@ -4,12 +4,13 @@ import type { Subscription } from './types';
 import {
   currentCycleStart, nextRenewal, isPaid, cycleKey, allCycleStarts,
   isExpired, daysUntil, monthlyCost, todayISO, hasStarted, isOverdue,
+  isInTrial, trialEndDate, trialPresetOf,
 } from './dates';
 
 function mkSub(overrides: Partial<Subscription> = {}): Subscription {
   return {
     id: 'sub-1', name: 'Test', description: '', category: 'Other', cost: 10, currency: 'USD',
-    billing_cycle: 'monthly', start_date: '2025-12-25', end_date: null, last_paid_date: null,
+    billing_cycle: 'monthly', start_date: '2025-12-25', trial_start_date: null, end_date: null, last_paid_date: null,
     email: '', payment_method: '', website_url: '', auto_renew: true, status: 'active',
     reminder_days: 7, notes: '', color: '#000', created_at: '', updated_at: '',
     ...overrides,
@@ -257,5 +258,56 @@ describe('misc helpers', () => {
   it('todayISO returns the frozen local date', () => {
     freezeToday('2026-07-25');
     expect(todayISO()).toBe('2026-07-25');
+  });
+});
+
+describe('free trials (trial sits before start_date)', () => {
+  // Signed up 2026-07-01 with a 7-day trial → first paid day 2026-07-08.
+  const trialSub = (o: Partial<Subscription> = {}) =>
+    mkSub({ trial_start_date: '2026-07-01', start_date: '2026-07-08', ...o });
+
+  it('is in trial from the signup day up to the day before the first charge', () => {
+    freezeToday('2026-07-01');
+    expect(isInTrial(trialSub())).toBe(true);
+    freezeToday('2026-07-07');
+    expect(isInTrial(trialSub())).toBe(true);
+  });
+
+  it('is no longer in trial on the first charge day', () => {
+    freezeToday('2026-07-08');
+    expect(isInTrial(trialSub())).toBe(false);
+  });
+
+  it('is not in trial before the signup day, or without a trial at all', () => {
+    freezeToday('2026-06-30');
+    expect(isInTrial(trialSub())).toBe(false);
+    freezeToday('2026-07-03');
+    expect(isInTrial(mkSub({ start_date: '2026-07-08' }))).toBe(false);
+  });
+
+  it('during the trial: next renewal is the first charge, nothing overdue, no history cycles', () => {
+    freezeToday('2026-07-05');
+    const s = trialSub();
+    expect(iso(nextRenewal(s)!)).toBe('2026-07-08');
+    expect(isOverdue(s, new Set())).toBe(false);
+    expect(allCycleStarts(s)).toEqual([]);
+  });
+
+  it('after the trial, cycles count from the first charge day', () => {
+    freezeToday('2026-08-20');
+    expect(iso(currentCycleStart(trialSub()))).toBe('2026-08-08');
+  });
+
+  it('trialEndDate: 7 days, a calendar month, and custom days', () => {
+    expect(trialEndDate('2026-07-01', '7d', 0)).toBe('2026-07-08');
+    expect(trialEndDate('2026-01-31', '1m', 0)).toBe('2026-02-28');
+    expect(trialEndDate('2026-07-01', 'custom', 14)).toBe('2026-07-15');
+  });
+
+  it('trialPresetOf recognises each option from the saved dates', () => {
+    expect(trialPresetOf({ trial_start_date: null, start_date: '2026-07-08' })).toEqual({ preset: 'none', days: 0 });
+    expect(trialPresetOf({ trial_start_date: '2026-07-01', start_date: '2026-07-08' })).toEqual({ preset: '7d', days: 7 });
+    expect(trialPresetOf({ trial_start_date: '2026-01-31', start_date: '2026-02-28' })).toEqual({ preset: '1m', days: 28 });
+    expect(trialPresetOf({ trial_start_date: '2026-07-01', start_date: '2026-07-13' })).toEqual({ preset: 'custom', days: 12 });
   });
 });

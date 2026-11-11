@@ -21,7 +21,7 @@ import { cycleKey } from '../lib/dates';
 function mkSub(overrides: Partial<Subscription> = {}): Subscription {
   return {
     id: 'sub-1', name: 'Test', description: '', category: 'Other', cost: 10, currency: 'USD',
-    billing_cycle: 'monthly', start_date: '2025-12-25', end_date: null, last_paid_date: null,
+    billing_cycle: 'monthly', start_date: '2025-12-25', trial_start_date: null, end_date: null, last_paid_date: null,
     email: '', payment_method: '', website_url: '', auto_renew: true, status: 'active',
     reminder_days: 7, notes: '', color: '#000', created_at: '', updated_at: '',
     ...overrides,

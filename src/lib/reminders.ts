@@ -1,5 +1,5 @@
 import type { Subscription } from './types';
-import { nextRenewal, daysUntil, fmtMoney, isExpired, currentCycleStart, isOverdue } from './dates';
+import { nextRenewal, daysUntil, fmtMoney, isExpired, currentCycleStart, isOverdue, isInTrial } from './dates';
 import { format, parseISO } from 'date-fns';
 
 export interface AppNotification {
@@ -8,7 +8,7 @@ export interface AppNotification {
   title: string;
   detail: string;
   dueInDays: number;
-  kind: 'renewal' | 'ending' | 'expired' | 'overdue';
+  kind: 'renewal' | 'trial' | 'ending' | 'expired' | 'overdue';
 }
 
 /**
@@ -26,7 +26,18 @@ export function buildNotifications(subs: Subscription[], paidCycles: { has(key: 
     const renewal = nextRenewal(s);
     if (renewal) {
       const days = daysUntil(renewal);
-      if (days <= s.reminder_days) {
+      if (days <= s.reminder_days && isInTrial(s)) {
+        // During a trial the next renewal IS the first charge — say so instead
+        // of a plain renewal notice (never both for the same date).
+        out.push({
+          id: `trial:${s.id}:${format(renewal, 'yyyy-MM-dd')}`,
+          subId: s.id,
+          kind: 'trial',
+          dueInDays: days,
+          title: `${s.name} free trial ends ${days === 1 ? 'tomorrow' : `in ${days} days`}`,
+          detail: `${fmtMoney(Number(s.cost), s.currency)} · ${s.billing_cycle} from ${format(renewal, 'd MMM yyyy')}`,
+        });
+      } else if (days <= s.reminder_days) {
         out.push({
           id: `renewal:${s.id}:${format(renewal, 'yyyy-MM-dd')}`,
           subId: s.id,

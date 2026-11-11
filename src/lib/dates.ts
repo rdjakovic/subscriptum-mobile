@@ -1,5 +1,5 @@
 import {
-  addMonths, addYears, differenceInCalendarDays, format, isBefore, parseISO, startOfDay,
+  addDays, addMonths, addYears, differenceInCalendarDays, format, isBefore, isSameDay, parseISO, startOfDay,
 } from 'date-fns';
 import type { Subscription } from './types';
 
@@ -27,6 +27,39 @@ export function isExpired(sub: Subscription): boolean {
  * at start_date on that same day). */
 export function hasStarted(sub: Subscription): boolean {
   return !isBefore(today(), startOfDay(parseISO(sub.start_date)));
+}
+
+/**
+ * Free trials sit BEFORE start_date: a trial runs from trial_start_date up to
+ * (not including) start_date, the first paid day. All billing logic keeps
+ * counting from start_date, so during a trial the subscription simply hasn't
+ * started yet — nothing is overdue, History has no cycles, and nextRenewal()
+ * is the first charge. Purely date-based; callers gate on status as usual.
+ */
+export function isInTrial(sub: Subscription): boolean {
+  if (!sub.trial_start_date) return false;
+  return !isBefore(today(), startOfDay(parseISO(sub.trial_start_date))) && !hasStarted(sub);
+}
+
+export type TrialPreset = 'none' | '7d' | '1m' | 'custom';
+
+/** First paid day (yyyy-MM-dd) for a trial starting on trialStart. "1 month" is
+ * a calendar month (31 Jan → 28 Feb), not 30 days. */
+export function trialEndDate(trialStart: string, preset: Exclude<TrialPreset, 'none'>, customDays: number): string {
+  const d = parseISO(trialStart);
+  const end = preset === '1m' ? addMonths(d, 1) : addDays(d, preset === '7d' ? 7 : customDays);
+  return format(end, 'yyyy-MM-dd');
+}
+
+/** Which trial option a saved subscription corresponds to (for the edit form). */
+export function trialPresetOf(sub: Pick<Subscription, 'trial_start_date' | 'start_date'>): { preset: TrialPreset; days: number } {
+  if (!sub.trial_start_date) return { preset: 'none', days: 0 };
+  const trialStart = parseISO(sub.trial_start_date);
+  const start = parseISO(sub.start_date);
+  const days = differenceInCalendarDays(start, trialStart);
+  if (days === 7) return { preset: '7d', days };
+  if (isSameDay(addMonths(trialStart, 1), start)) return { preset: '1m', days };
+  return { preset: 'custom', days };
 }
 
 /**
@@ -172,6 +205,16 @@ export function renewalText(
   if (sub.status === 'cancelled') return { text: 'cancelled', urgent: false, overdue: false };
   if (sub.status === 'paused') return { text: 'paused', urgent: false, overdue: false };
   if (sub.billing_cycle === 'lifetime') return { text: `owned since ${fmtDate(sub.start_date)}`, urgent: false, overdue: false };
+
+  if (isInTrial(sub)) {
+    const firstCharge = parseISO(sub.start_date);
+    const days = daysUntil(firstCharge); // always >= 1 while in trial
+    return {
+      text: `trial ends ${days === 1 ? 'tomorrow' : `in ${days}d`} · first charge ${format(firstCharge, 'd MMM')}`,
+      urgent: days <= sub.reminder_days,
+      overdue: false,
+    };
+  }
 
   if (isOverdue(sub, paidCycles)) {
     const daysAgo = -daysUntil(currentCycleStart(sub));

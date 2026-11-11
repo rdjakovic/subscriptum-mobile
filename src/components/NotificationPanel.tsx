@@ -6,6 +6,7 @@ import { useNotificationStore } from '../store/notifications';
 const KIND: Record<AppNotification['kind'], { text: string; color: string }> = {
   overdue: { text: 'OVERDUE', color: C.vermillionDeep },
   renewal: { text: 'RENEWAL', color: C.vermillion },
+  trial: { text: 'TRIAL', color: C.forest },
   ending: { text: 'ENDING', color: C.gold },
   expired: { text: 'EXPIRED', color: C.inkFaint },
 };

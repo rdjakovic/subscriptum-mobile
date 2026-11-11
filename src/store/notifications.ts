@@ -4,7 +4,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Notifications from 'expo-notifications';
 import { format, parseISO, subDays, setHours } from 'date-fns';
 import type { Subscription } from '../lib/types';
-import { nextRenewal, fmtMoney, isExpired } from '../lib/dates';
+import { nextRenewal, fmtMoney, isExpired, isInTrial } from '../lib/dates';
 
 // In-app notice rules live in ../lib/reminders (shared with the web app and its server email job).
 export { buildNotifications } from '../lib/reminders';
@@ -81,7 +81,14 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
 
       const targets: { date: Date; title: string; body: string }[] = [];
       const renewal = nextRenewal(s);
-      if (renewal) {
+      if (renewal && isInTrial(s)) {
+        // During a trial the next renewal is the first charge — warn in time to cancel.
+        targets.push({
+          date: renewal,
+          title: `${s.name} free trial ends ${format(renewal, 'd MMM')}`,
+          body: `First charge ${fmtMoney(Number(s.cost), s.currency)} that day — cancel before then if you don't want it.`,
+        });
+      } else if (renewal) {
         targets.push({
           date: renewal,
           title: `${s.name} renews ${format(renewal, 'd MMM')}`,

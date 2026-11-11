@@ -6,12 +6,22 @@ import {
 import { C, F } from '../theme';
 import type { Subscription, SubscriptionInput, BillingCycle, SubscriptionStatus } from '../lib/types';
 import { CURRENCIES, PAYMENT_METHODS, SWATCHES } from '../lib/types';
-import { todayISO } from '../lib/dates';
+import { isValid, parseISO } from 'date-fns';
+import { fmtDate, todayISO, trialEndDate, trialPresetOf } from '../lib/dates';
+import type { TrialPreset } from '../lib/dates';
 import { useCategoryStore } from '../store/categories';
+import { useSubscriptionStore } from '../store/subscriptions';
+
+const TRIAL_OPTIONS: { value: TrialPreset; label: string }[] = [
+  { value: 'none', label: 'NONE' },
+  { value: '7d', label: '7 DAYS' },
+  { value: '1m', label: '1 MONTH' },
+  { value: 'custom', label: 'CUSTOM' },
+];
 
 const EMPTY: SubscriptionInput = {
   name: '', description: '', category: 'Streaming', cost: 0, currency: 'USD',
-  billing_cycle: 'monthly', start_date: todayISO(), end_date: null, last_paid_date: null, email: '',
+  billing_cycle: 'monthly', start_date: todayISO(), trial_start_date: null, end_date: null, last_paid_date: null, email: '',
   payment_method: 'Credit card', website_url: '', auto_renew: true,
   status: 'active', reminder_days: 7, notes: '', color: SWATCHES[0],
 };
@@ -48,16 +58,25 @@ export function SubscriptionForm({
   onClose: () => void;
 }) {
   const [form, setForm] = useState<SubscriptionInput>(EMPTY);
+  const [trialPreset, setTrialPreset] = useState<TrialPreset>('none');
+  const [customDays, setCustomDays] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [openedFor, setOpenedFor] = useState<string | null>('unopened');
+  const paidCycles = useSubscriptionStore(st => st.paidCycles);
 
   // Re-seed local state each time the modal opens for a different target.
+  // In the form, "Start date" is the day you signed up — the trial start when
+  // there is one. On save it's split back into trial_start_date + start_date
+  // (first paid day), which is what all the billing logic counts from.
   const openKey = visible ? (initial?.id ?? 'new') : null;
   if (openKey !== openedFor) {
     setOpenedFor(openKey);
     if (openKey) {
-      setForm(initial ? { ...initial, cost: Number(initial.cost) } : EMPTY);
+      setForm(initial ? { ...initial, cost: Number(initial.cost), start_date: initial.trial_start_date ?? initial.start_date } : EMPTY);
+      const trial = initial ? trialPresetOf(initial) : { preset: 'none' as TrialPreset, days: 0 };
+      setTrialPreset(trial.preset);
+      setCustomDays(trial.preset === 'custom' ? String(trial.days) : '');
       setError(null);
       setSaving(false);
     }
@@ -69,10 +88,26 @@ export function SubscriptionForm({
   const isLifetime = form.billing_cycle === 'lifetime';
   const categoryNames = useCategoryStore(st => st.categories).map(c => c.name);
 
+  const hasTrial = !isLifetime && trialPreset !== 'none';
+  const customDaysNum = Number(customDays);
+  const customDaysValid = /^\d+$/.test(customDays) && customDaysNum >= 1 && customDaysNum <= 365;
+  // First paid day; null while the start date or custom length is still invalid.
+  const billingStart = !hasTrial
+    ? form.start_date
+    // isValid: "2026-02-31" passes DATE_RE but isn't a date, and format() would throw on it mid-render.
+    : !DATE_RE.test(form.start_date) || !isValid(parseISO(form.start_date)) || (trialPreset === 'custom' && !customDaysValid)
+      ? null
+      : trialEndDate(form.start_date, trialPreset as Exclude<TrialPreset, 'none'>, customDaysNum);
+  // Moving the billing start shifts every cycle, so existing payment records
+  // (keyed by cycle start) may stop lining up with a cycle.
+  const historyCount = initial ? [...paidCycles.keys()].filter(k => k.startsWith(`${initial.id}:`)).length : 0;
+  const shiftsHistory = initial !== null && historyCount > 0 && billingStart !== null && billingStart !== initial.start_date;
+
   const submit = async () => {
     if (!form.name.trim()) { setError('A name is required.'); return; }
-    if (!DATE_RE.test(form.start_date)) { setError('Start date must be YYYY-MM-DD.'); return; }
+    if (!DATE_RE.test(form.start_date) || !isValid(parseISO(form.start_date))) { setError('Start date must be a real date, YYYY-MM-DD.'); return; }
     if (form.end_date && !DATE_RE.test(form.end_date)) { setError('End date must be YYYY-MM-DD.'); return; }
+    if (billingStart === null) { setError('Trial length must be a whole number of days, 1–365.'); return; }
     setSaving(true);
     setError(null);
     try {
@@ -80,6 +115,8 @@ export function SubscriptionForm({
         ...form,
         name: form.name.trim(),
         cost: Number(form.cost) || 0,
+        start_date: billingStart,
+        trial_start_date: hasTrial ? form.start_date : null,
         end_date: isLifetime ? null : form.end_date || null,
         auto_renew: isLifetime ? false : form.auto_renew,
       });
@@ -155,6 +192,43 @@ export function SubscriptionForm({
               />
             </Field>
           </View>
+
+          {!isLifetime && (
+            <Field label="FREE TRIAL">
+              <View style={s.segment}>
+                {TRIAL_OPTIONS.map(o => (
+                  <Pressable key={o.value} onPress={() => setTrialPreset(o.value)} style={[s.segmentBtn, trialPreset === o.value && s.segmentBtnActive]}>
+                    <Text style={[s.segmentText, trialPreset === o.value && s.segmentTextActive]}>{o.label}</Text>
+                  </Pressable>
+                ))}
+              </View>
+              {trialPreset === 'custom' && (
+                <View style={s.daysRow}>
+                  <TextInput
+                    style={[s.input, s.daysInput]} keyboardType="number-pad"
+                    value={customDays} onChangeText={setCustomDays}
+                    placeholder="14" placeholderTextColor={C.inkFaint}
+                    accessibilityLabel="Trial length in days"
+                  />
+                  <Text style={s.switchLabel}>days</Text>
+                </View>
+              )}
+              {hasTrial && (
+                <Text style={s.hint}>
+                  {billingStart
+                    ? `Start date is when the trial began. First charge: ${fmtDate(billingStart)}`
+                    : 'Enter a valid start date and a trial length of 1–365 days'}
+                </Text>
+              )}
+            </Field>
+          )}
+
+          {shiftsHistory && (
+            <Text style={s.warning}>
+              This moves when billing starts. Its {historyCount} recorded payment{historyCount === 1 ? '' : 's'} may no
+              longer line up with a billing cycle.
+            </Text>
+          )}
 
           <Field label="SUBSCRIPTION EMAIL">
             <TextInput
@@ -242,6 +316,10 @@ const s = StyleSheet.create({
     paddingHorizontal: 12, paddingVertical: 9, fontFamily: F.mono, fontSize: 14, color: C.ink,
   },
   textarea: { minHeight: 72, textAlignVertical: 'top' },
+  daysRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  daysInput: { width: 90 },
+  hint: { fontFamily: F.mono, fontSize: 10, color: C.inkFaint },
+  warning: { fontFamily: F.mono, fontSize: 12, lineHeight: 17, color: C.ink, borderWidth: 2, borderColor: C.gold, backgroundColor: 'rgba(184,134,11,0.1)', padding: 10 },
   twoCol: { flexDirection: 'row', gap: 10 },
   segment: { flexDirection: 'row', borderWidth: 2, borderColor: C.ink, backgroundColor: C.card },
   segmentBtn: { flex: 1, paddingVertical: 9, alignItems: 'center' },

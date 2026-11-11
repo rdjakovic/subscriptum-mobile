@@ -6,7 +6,7 @@ import { cycleKey, isOverdue } from './dates';
 function mkSub(overrides: Partial<Subscription> = {}): Subscription {
   return {
     id: 'sub-1', name: 'Test', description: '', category: 'Other', cost: 10, currency: 'USD',
-    billing_cycle: 'monthly', start_date: '2025-12-25', end_date: null, last_paid_date: null,
+    billing_cycle: 'monthly', start_date: '2025-12-25', trial_start_date: null, end_date: null, last_paid_date: null,
     email: '', payment_method: '', website_url: '', auto_renew: true, status: 'active',
     reminder_days: 7, notes: '', color: '#000', created_at: '', updated_at: '',
     ...overrides,
@@ -95,5 +95,33 @@ describe('buildNotifications — renewal and end-of-life', () => {
   it('skips cancelled subs entirely', () => {
     freezeToday('2026-07-26');
     expect(buildNotifications([mkSub({ status: 'cancelled' })], new Set())).toHaveLength(0);
+  });
+});
+
+describe('buildNotifications — free trials', () => {
+  const trialSub = (o: Partial<Subscription> = {}) =>
+    mkSub({ trial_start_date: '2026-07-01', start_date: '2026-07-08', ...o });
+
+  it('announces the trial ending instead of a renewal, once inside reminder_days', () => {
+    freezeToday('2026-07-05'); // first charge in 3 days
+    const notes = buildNotifications([trialSub()], new Set());
+    expect(notes.map(n => n.kind)).toEqual(['trial']);
+    expect(notes[0].id).toBe('trial:sub-1:2026-07-08');
+    expect(notes[0].title).toBe('Test free trial ends in 3 days');
+  });
+
+  it('stays quiet when the trial end is further out than reminder_days', () => {
+    freezeToday('2026-07-01');
+    expect(kinds([trialSub({ reminder_days: 2 })])).toEqual([]);
+  });
+
+  it('is a normal renewal notice again once the trial is over', () => {
+    freezeToday('2026-08-03'); // next charge 2026-08-08
+    expect(kinds([trialSub()], new Set([cycleKey('sub-1', '2026-07-08')]))).toEqual(['renewal']);
+  });
+
+  it('a cancelled trial gets no notices', () => {
+    freezeToday('2026-07-05');
+    expect(kinds([trialSub({ status: 'cancelled' })])).toEqual([]);
   });
 });

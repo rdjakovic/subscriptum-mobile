@@ -9,7 +9,7 @@ const iso = (d: Date) => format(d, 'yyyy-MM-dd');
 function sub(over: Partial<Subscription>): Subscription {
   return {
     id: 'x', name: 'X', description: '', category: 'Other', cost: 10, currency: 'EUR',
-    billing_cycle: 'monthly', start_date: '2026-01-10', end_date: null, last_paid_date: null, email: '',
+    billing_cycle: 'monthly', start_date: '2026-01-10', trial_start_date: null, end_date: null, last_paid_date: null, email: '',
     payment_method: '', website_url: '', auto_renew: true, status: 'active', reminder_days: 7,
     notes: '', color: '#000', created_at: '', updated_at: '', ...over,
   };

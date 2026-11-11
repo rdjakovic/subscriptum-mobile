@@ -31,7 +31,7 @@ function seed(): Subscription[] {
   const mk = (s: Partial<Subscription>): Subscription => ({
     id: uid(),
     name: '', description: '', category: 'Other', cost: 0, currency: 'USD',
-    billing_cycle: 'monthly', start_date: iso(now), end_date: null, last_paid_date: null, email: '',
+    billing_cycle: 'monthly', start_date: iso(now), trial_start_date: null, end_date: null, last_paid_date: null, email: '',
     payment_method: 'Credit card', website_url: '', auto_renew: true,
     status: 'active', reminder_days: 7, notes: '', color: '#D94F2B',
     created_at: stamp, updated_at: stamp, ...s,
@@ -85,7 +85,7 @@ async function localRead(): Promise<Subscription[]> {
   const raw = await AsyncStorage.getItem(LS_KEY);
   if (raw) {
     // Backfill fields added after the data was first saved.
-    const data = (JSON.parse(raw) as Subscription[]).map(s => ({ ...s, email: s.email ?? '', last_paid_date: s.last_paid_date ?? null }));
+    const data = (JSON.parse(raw) as Subscription[]).map(s => ({ ...s, email: s.email ?? '', last_paid_date: s.last_paid_date ?? null, trial_start_date: s.trial_start_date ?? null }));
     await initLocalHistory(data, false);
     return data;
   }

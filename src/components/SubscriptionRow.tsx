@@ -3,7 +3,7 @@ import { format } from 'date-fns';
 import { C, F } from '../theme';
 import type { Subscription } from '../lib/types';
 import { usePreferencesStore } from '../store/preferences';
-import { fmtDate, fmtMoney, isExpired, currentCycleStart, cycleKey, isOverdue, hasStarted, renewalText } from '../lib/dates';
+import { fmtDate, fmtMoney, isExpired, currentCycleStart, cycleKey, isOverdue, hasStarted, isInTrial, renewalText } from '../lib/dates';
 
 const CYCLE_LABEL = { monthly: '/ mo', yearly: '/ yr', lifetime: 'once' } as const;
 
@@ -23,7 +23,10 @@ export function SubscriptionRow({
   const paid = paidCycles.has(paidKey);
   const overdue = isOverdue(sub, paidCycles);
   const showPaidBadge = sub.status === 'active' && !expired && hasStarted(sub);
-  const showNotStartedBadge = sub.status === 'active' && !expired && !hasStarted(sub);
+  const inTrial = sub.status === 'active' && !expired && isInTrial(sub);
+  const showNotStartedBadge = sub.status === 'active' && !expired && !hasStarted(sub) && !inTrial;
+  // A trial that hasn't begun yet "starts" on its trial day, not its first charge.
+  const firstDay = sub.trial_start_date ?? sub.start_date;
   const badgeColor = paid ? C.forest : overdue ? C.vermillionDeep : C.vermillion;
   const stampText = expired ? 'EXPIRED' : sub.status === 'cancelled' ? 'CANCELLED' : sub.status === 'paused' ? 'PAUSED' : null;
 
@@ -92,12 +95,14 @@ export function SubscriptionRow({
               {paid ? '✓ PAID' : overdue ? '! OVERDUE' : '! UNPAID'}
             </Text>
           </Pressable>
+        ) : inTrial ? (
+          <Text style={s.trial} accessibilityLabel={`Free trial, first charge ${fmtDate(sub.start_date)}`}>TRIAL</Text>
         ) : showNotStartedBadge ? (
-          <Text style={s.notStarted}>STARTS {fmtDate(sub.start_date).toUpperCase()}</Text>
+          <Text style={s.notStarted}>STARTS {fmtDate(firstDay).toUpperCase()}</Text>
         ) : stampText ? (
           <Text style={s.stamp}>{stampText}</Text>
         ) : <View />}
-        <Text style={s.dates}>{fmtDate(sub.start_date)} → {fmtDate(sub.end_date)}</Text>
+        <Text style={s.dates}>{fmtDate(firstDay)} → {fmtDate(sub.end_date)}</Text>
       </View>
     </Pressable>
   );
@@ -127,6 +132,7 @@ const s = StyleSheet.create({
   paidBadge: { borderWidth: 1.5, paddingHorizontal: 8, paddingVertical: 3 },
   paidText: { fontFamily: F.monoSemi, fontSize: 9, letterSpacing: 1.5 },
   notStarted: { fontFamily: F.monoSemi, fontSize: 9, letterSpacing: 1.5, color: C.inkSoft, borderWidth: 1, borderColor: C.inkFaint, paddingHorizontal: 8, paddingVertical: 3 },
+  trial: { fontFamily: F.monoSemi, fontSize: 9, letterSpacing: 1.5, color: C.forest, borderWidth: 1, borderColor: C.forest, paddingHorizontal: 8, paddingVertical: 3 },
   stamp: {
     fontFamily: F.displayBlack, fontSize: 11, letterSpacing: 2, color: 'rgba(217,79,43,0.7)',
     borderWidth: 2, borderColor: 'rgba(217,79,43,0.7)', paddingHorizontal: 6, paddingVertical: 1,
