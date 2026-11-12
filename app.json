@@ -18,7 +18,10 @@
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
       "predictiveBackGestureEnabled": false,
-      "package": "com.drankov.subscriptum"
+      "package": "com.drankov.subscriptum",
+      "runtimeVersion": {
+        "policy": "appVersion"
+      }
     },
     "web": {
       "favicon": "./assets/favicon.png"
@@ -31,6 +34,9 @@
       "eas": {
         "projectId": "81f8ff2e-0744-469b-8e94-045c070bc967"
       }
+    },
+    "updates": {
+      "url": "https://u.expo.dev/81f8ff2e-0744-469b-8e94-045c070bc967"
     }
   }
 }
