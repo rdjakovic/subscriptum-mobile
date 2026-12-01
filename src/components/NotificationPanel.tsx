@@ -7,6 +7,7 @@ const KIND: Record<AppNotification['kind'], { text: string; color: string }> = {
   overdue: { text: 'OVERDUE', color: C.vermillionDeep },
   renewal: { text: 'RENEWAL', color: C.vermillion },
   trial: { text: 'TRIAL', color: C.forest },
+  promo: { text: 'PROMO', color: C.gold },
   ending: { text: 'ENDING', color: C.gold },
   expired: { text: 'EXPIRED', color: C.inkFaint },
 };

@@ -26,7 +26,7 @@ const DAY_AFTER = '2026-08-18';
 function mkSub(overrides: Partial<Subscription> = {}): Subscription {
   return {
     id: 'sub-1', name: 'Test', description: '', category: 'Other', cost: 10, currency: 'USD',
-    billing_cycle: 'monthly', start_date: TOMORROW, trial_start_date: null, end_date: null, last_paid_date: null,
+    billing_cycle: 'monthly', start_date: TOMORROW, trial_start_date: null, promo_cost: null, promo_end_date: null, end_date: null, last_paid_date: null,
     email: '', payment_method: '', website_url: '', auto_renew: true, status: 'active',
     reminder_days: 7, notes: '', color: '#000', created_at: '', updated_at: '',
     ...overrides,
@@ -104,5 +104,27 @@ describe('Scenario: marking a "due tomorrow" subscription paid at different time
 
     expect(api.deleteHistoryRecordByCycle).toHaveBeenCalledWith('neon', sub.id, TOMORROW);
     expect(useSubscriptionStore.getState().paidCycles.has(cycleKey(sub.id, TOMORROW))).toBe(false);
+  });
+
+  it('on the next renewal day of an already-paid ongoing subscription, togglePaid marks the NEW cycle paid without touching the previous one', async () => {
+    const NEXT_CYCLE = '2026-09-17';
+    freezeToday(NEXT_CYCLE);
+    const sub = mkSub();
+    useSubscriptionStore.setState({
+      subscriptions: [sub],
+      paidCycles: new Map([[cycleKey(sub.id, TOMORROW), TOMORROW]]),
+    });
+
+    expect(isPaid(sub, useSubscriptionStore.getState().paidCycles)).toBe(false);
+
+    await useSubscriptionStore.getState().togglePaid(sub, true);
+
+    expect(api.addHistoryRecord).toHaveBeenCalledWith('neon', expect.objectContaining({
+      cycle_start: NEXT_CYCLE, paid_on: NEXT_CYCLE,
+    }));
+    const paidCycles = useSubscriptionStore.getState().paidCycles;
+    expect(paidCycles.get(cycleKey(sub.id, TOMORROW))).toBe(TOMORROW);
+    expect(paidCycles.get(cycleKey(sub.id, NEXT_CYCLE))).toBe(NEXT_CYCLE);
+    expect(isPaid(sub, paidCycles)).toBe(true);
   });
 });

@@ -5,7 +5,7 @@ import { C, F } from '../theme';
 import type { PaymentRecord, Subscription, BillingCycle } from '../lib/types';
 import { fetchHistory } from '../lib/api';
 import type { DataMode } from '../lib/api';
-import { fmtMoney, allCycleStarts, daysUntil, isExpired, today, todayISO } from '../lib/dates';
+import { fmtMoney, allCycleStarts, daysUntil, isExpired, today, todayISO, cycleCost } from '../lib/dates';
 import { useSubscriptionStore } from '../store/subscriptions';
 import { useHistoryFilterStore } from '../store/historyFilters';
 import type { PeriodFilter } from '../store/historyFilters';
@@ -104,7 +104,7 @@ export function HistoryPage({ mode }: { mode: DataMode }) {
     for (const sub of subscriptions) {
       for (const cs of allCycleStarts(sub)) {
         if (!paidKeys.has(`${sub.id}:${cs}`)) {
-          out.push({ kind: 'unpaid', sub, cycleStart: cs, amount: Number(sub.cost), currency: sub.currency, billingCycle: sub.billing_cycle });
+          out.push({ kind: 'unpaid', sub, cycleStart: cs, amount: cycleCost(sub, cs), currency: sub.currency, billingCycle: sub.billing_cycle });
         }
       }
     }

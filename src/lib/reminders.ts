@@ -1,5 +1,8 @@
 import type { Subscription } from './types';
-import { nextRenewal, daysUntil, fmtMoney, isExpired, currentCycleStart, isOverdue, isInTrial } from './dates';
+import {
+  nextRenewal, daysUntil, fmtMoney, isExpired, currentCycleStart, isOverdue, isInTrial,
+  cycleCost, isFirstFullPriceCycle,
+} from './dates';
 import { format, parseISO } from 'date-fns';
 
 export interface AppNotification {
@@ -8,7 +11,7 @@ export interface AppNotification {
   title: string;
   detail: string;
   dueInDays: number;
-  kind: 'renewal' | 'trial' | 'ending' | 'expired' | 'overdue';
+  kind: 'renewal' | 'trial' | 'promo' | 'ending' | 'expired' | 'overdue';
 }
 
 /**
@@ -23,7 +26,7 @@ export function buildNotifications(subs: Subscription[], paidCycles: { has(key: 
   for (const s of subs) {
     if (s.status === 'cancelled') continue;
 
-    const renewal = nextRenewal(s);
+    const renewal = nextRenewal(s, paidCycles);
     if (renewal) {
       const days = daysUntil(renewal);
       if (days <= s.reminder_days && isInTrial(s)) {
@@ -35,7 +38,20 @@ export function buildNotifications(subs: Subscription[], paidCycles: { has(key: 
           kind: 'trial',
           dueInDays: days,
           title: `${s.name} free trial ends ${days === 1 ? 'tomorrow' : `in ${days} days`}`,
-          detail: `${fmtMoney(Number(s.cost), s.currency)} · ${s.billing_cycle} from ${format(renewal, 'd MMM yyyy')}`,
+          detail: `${fmtMoney(cycleCost(s, renewal), s.currency)} · ${s.billing_cycle} from ${format(renewal, 'd MMM yyyy')}`,
+        });
+      } else if (days <= s.reminder_days && isFirstFullPriceCycle(s, renewal)) {
+        // Transition from promotional pricing to full regular cost — warn with
+        // both prices and keep one stable `promo:` id across the reminder window.
+        out.push({
+          id: `promo:${s.id}:${format(renewal, 'yyyy-MM-dd')}`,
+          subId: s.id,
+          kind: 'promo',
+          dueInDays: days,
+          title: days === 0
+            ? `${s.name} promo ends today — full price due`
+            : `${s.name} promo ends ${days === 1 ? 'tomorrow' : `in ${days} days`}`,
+          detail: `${fmtMoney(Number(s.promo_cost), s.currency)} → ${fmtMoney(Number(s.cost), s.currency)} · ${s.billing_cycle} ${days === 0 ? '·' : 'from'} ${format(renewal, 'd MMM yyyy')}`,
         });
       } else if (days <= s.reminder_days) {
         out.push({
@@ -44,7 +60,7 @@ export function buildNotifications(subs: Subscription[], paidCycles: { has(key: 
           kind: 'renewal',
           dueInDays: days,
           title: `${s.name} renews ${days === 0 ? 'today' : days === 1 ? 'tomorrow' : `in ${days} days`}`,
-          detail: `${fmtMoney(Number(s.cost), s.currency)} · ${s.billing_cycle} · ${format(renewal, 'd MMM yyyy')}`,
+          detail: `${fmtMoney(cycleCost(s, renewal), s.currency)} · ${s.billing_cycle} · ${format(renewal, 'd MMM yyyy')}`,
         });
       }
     }
@@ -82,7 +98,7 @@ export function buildNotifications(subs: Subscription[], paidCycles: { has(key: 
       kind: 'overdue',
       dueInDays: -daysAgo, // negative so it sorts before upcoming items
       title: `${s.name} — payment overdue`,
-      detail: `${fmtMoney(Number(s.cost), s.currency)} was due ${daysAgo === 1 ? 'yesterday' : `${daysAgo} days ago`} · ${format(cycleStart, 'd MMM yyyy')}`,
+      detail: `${fmtMoney(cycleCost(s, cycleStart), s.currency)} was due ${daysAgo === 1 ? 'yesterday' : `${daysAgo} days ago`} · ${format(cycleStart, 'd MMM yyyy')}`,
     });
   }
 

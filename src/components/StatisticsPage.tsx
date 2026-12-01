@@ -14,7 +14,13 @@ const TYPES: { value: TypeFilter; label: string }[] = [
   { value: 'lifetime', label: 'LIFETIME' },
 ];
 
-export function StatisticsPage({ subscriptions }: { subscriptions: Subscription[] }) {
+export function StatisticsPage({
+  subscriptions,
+  paidCycles,
+}: {
+  subscriptions: Subscription[];
+  paidCycles?: { has(key: string): boolean };
+}) {
   const [typeFilter, setTypeFilter] = useState<TypeFilter>('all');
   const visible = useMemo(
     () => (typeFilter === 'all' ? subscriptions : subscriptions.filter(x => x.billing_cycle === typeFilter)),
@@ -26,7 +32,7 @@ export function StatisticsPage({ subscriptions }: { subscriptions: Subscription[
       <View style={{ marginBottom: 12 }}>
         <ChipRow options={TYPES} value={typeFilter} onChange={setTypeFilter} />
       </View>
-      <StatsBar subscriptions={visible} />
+      <StatsBar subscriptions={visible} paidCycles={paidCycles} />
       <CategoryBreakdown subscriptions={visible} />
     </View>
   );

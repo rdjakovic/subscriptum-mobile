@@ -11,6 +11,8 @@ export interface Subscription {
   billing_cycle: BillingCycle;
   start_date: string;        // ISO date (yyyy-MM-dd) — first PAID day; billing cycles count from here
   trial_start_date: string | null; // ISO date a free trial began, or null. The trial runs up to (not including) start_date
+  promo_cost: number | null; // Discounted price per cycle before promo_end_date, or null
+  promo_end_date: string | null; // ISO date regular cost begins (exclusive cutoff), or null
   end_date: string | null;   // ISO date or null (open-ended / lifetime)
   last_paid_date: string | null; // ISO date the user last confirmed a payment, or null
   email: string;             // email address used for this subscription

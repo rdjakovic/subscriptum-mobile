@@ -4,7 +4,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Notifications from 'expo-notifications';
 import { format, parseISO, subDays, setHours } from 'date-fns';
 import type { Subscription } from '../lib/types';
-import { nextRenewal, fmtMoney, isExpired, isInTrial } from '../lib/dates';
+import { nextRenewal, fmtMoney, isExpired, isInTrial, cycleCost, isFirstFullPriceCycle } from '../lib/dates';
 
 // In-app notice rules live in ../lib/reminders (shared with the web app and its server email job).
 export { buildNotifications } from '../lib/reminders';
@@ -34,7 +34,7 @@ interface NotificationState {
   clearAll: (ids: string[]) => void;
   requestPermission: () => Promise<boolean>;
   /** Re-schedule OS-level local notifications for every upcoming renewal / end date. */
-  scheduleReminders: (subs: Subscription[]) => Promise<void>;
+  scheduleReminders: (subs: Subscription[], paidCycles?: { has(key: string): boolean }) => Promise<void>;
 }
 
 export const useNotificationStore = create<NotificationState>((set, get) => ({
@@ -71,7 +71,7 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
     return granted;
   },
 
-  scheduleReminders: async (subs) => {
+  scheduleReminders: async (subs, paidCycles) => {
     if (!NATIVE || get().permission !== 'granted') return;
     await Notifications.cancelAllScheduledNotificationsAsync();
 
@@ -80,19 +80,26 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
       if (s.status !== 'active') continue;
 
       const targets: { date: Date; title: string; body: string }[] = [];
-      const renewal = nextRenewal(s);
+      const renewal = nextRenewal(s, paidCycles);
       if (renewal && isInTrial(s)) {
         // During a trial the next renewal is the first charge — warn in time to cancel.
         targets.push({
           date: renewal,
           title: `${s.name} free trial ends ${format(renewal, 'd MMM')}`,
-          body: `First charge ${fmtMoney(Number(s.cost), s.currency)} that day — cancel before then if you don't want it.`,
+          body: `First charge ${fmtMoney(cycleCost(s, renewal), s.currency)} that day — cancel before then if you don't want it.`,
+        });
+      } else if (renewal && isFirstFullPriceCycle(s, renewal)) {
+        // Transition from promotional pricing to full regular cost — warn in time to cancel.
+        targets.push({
+          date: renewal,
+          title: `${s.name} promo ends ${format(renewal, 'd MMM')}`,
+          body: `${fmtMoney(Number(s.promo_cost), s.currency)} → ${fmtMoney(Number(s.cost), s.currency)} · ${s.billing_cycle} from ${format(renewal, 'd MMM')} — cancel before then if you don't want full price.`,
         });
       } else if (renewal) {
         targets.push({
           date: renewal,
           title: `${s.name} renews ${format(renewal, 'd MMM')}`,
-          body: `${fmtMoney(Number(s.cost), s.currency)} · ${s.billing_cycle} — check your card balance.`,
+          body: `${fmtMoney(cycleCost(s, renewal), s.currency)} · ${s.billing_cycle} — check your card balance.`,
         });
       }
       if (s.end_date && !isExpired(s)) {

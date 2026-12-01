@@ -1,5 +1,5 @@
 import {
-  addDays, addMonths, addYears, differenceInCalendarDays, format, isBefore, isSameDay, parseISO, startOfDay,
+  addDays, addMonths, addYears, differenceInCalendarDays, differenceInCalendarMonths, format, isBefore, isSameDay, parseISO, startOfDay,
 } from 'date-fns';
 import type { Subscription } from './types';
 
@@ -62,11 +62,91 @@ export function trialPresetOf(sub: Pick<Subscription, 'trial_start_date' | 'star
   return { preset: 'custom', days };
 }
 
+export type PromoPreset = 'none' | '1m' | '3m' | '6m' | '1y' | 'custom';
+
+/**
+ * Exclusive cutoff date (yyyy-MM-dd) when promotional pricing ends and regular
+ * `cost` begins. Cycles with `cycle_start < promo_end_date` bill at `promo_cost`.
+ */
+export function promoEndDate(
+  startDate: string,
+  preset: Exclude<PromoPreset, 'none'>,
+  customMonths: number,
+): string {
+  const d = parseISO(startDate);
+  const months = preset === '1m' ? 1 : preset === '3m' ? 3 : preset === '6m' ? 6 : preset === '1y' ? 12 : customMonths;
+  return format(addMonths(d, months), 'yyyy-MM-dd');
+}
+
+/** Which promotion option a saved subscription corresponds to (for the edit form). */
+export function promoPresetOf(
+  sub: Pick<Subscription, 'promo_cost' | 'promo_end_date' | 'start_date'>,
+): { preset: PromoPreset; months: number } {
+  if (sub.promo_cost == null || !sub.promo_end_date) return { preset: 'none', months: 0 };
+  const start = parseISO(sub.start_date);
+  const end = parseISO(sub.promo_end_date);
+  const months = Math.max(1, differenceInCalendarMonths(end, start));
+  if (isSameDay(addMonths(start, 1), end)) return { preset: '1m', months: 1 };
+  if (isSameDay(addMonths(start, 3), end)) return { preset: '3m', months: 3 };
+  if (isSameDay(addMonths(start, 6), end)) return { preset: '6m', months: 6 };
+  if (isSameDay(addMonths(start, 12), end)) return { preset: '1y', months: 12 };
+  return { preset: 'custom', months };
+}
+
+/**
+ * Is promotional pricing still in effect (`today < promo_end_date`)?
+ * Purely date-based (mirrors isInTrial); callers gate on status/isExpired as usual.
+ */
+export function isInPromo(sub: Subscription): boolean {
+  if (sub.promo_cost == null || !sub.promo_end_date || sub.billing_cycle === 'lifetime') return false;
+  return isBefore(today(), startOfDay(parseISO(sub.promo_end_date)));
+}
+
+/**
+ * Cost for a specific billing cycle (identified by its `cycle_start`).
+ * Cycles starting strictly before `promo_end_date` bill at `promo_cost`;
+ * cycles on or after `promo_end_date` bill at regular `cost`.
+ */
+export function cycleCost(sub: Subscription, cycleStart: Date | string): number {
+  if (sub.promo_cost != null && sub.promo_end_date && sub.billing_cycle !== 'lifetime') {
+    const cs = typeof cycleStart === 'string' ? startOfDay(parseISO(cycleStart)) : startOfDay(cycleStart);
+    if (isBefore(cs, startOfDay(parseISO(sub.promo_end_date)))) {
+      return Number(sub.promo_cost);
+    }
+  }
+  return Number(sub.cost);
+}
+
+/** Cost of the subscription's current (or first upcoming) billing cycle. */
+export function effectiveCost(sub: Subscription): number {
+  return cycleCost(sub, currentCycleStart(sub));
+}
+
+/**
+ * Is `renewalDate` the first full-price billing cycle right after a promotion ends?
+ * Advances forward from `start_date` so month-end anchors (31 Jan → 28 Feb) match
+ * `nextRenewal()` and `allCycleStarts()` without reverse-month drift.
+ */
+export function isFirstFullPriceCycle(sub: Subscription, renewalDate: Date): boolean {
+  if (sub.promo_cost == null || !sub.promo_end_date || sub.billing_cycle === 'lifetime') return false;
+  const promoEnd = startOfDay(parseISO(sub.promo_end_date));
+  const start = startOfDay(parseISO(sub.start_date));
+  const r = startOfDay(renewalDate);
+  if (isBefore(r, promoEnd) || !isBefore(start, promoEnd)) return false;
+  for (let i = 1; ; i++) {
+    const cs = sub.billing_cycle === 'monthly' ? addMonths(start, i) : addYears(start, i);
+    if (!isBefore(cs, promoEnd)) return isSameDay(r, cs);
+  }
+}
+
 /**
  * Next date the subscription bills, advancing from start_date by its cycle.
+ * When `paidCycles` is provided and today's billing cycle is already paid,
+ * advances past today to the next scheduled billing date so countdowns and
+ * reminders reflect the next unpaid charge instead of staying on "renews today".
  * Returns null for lifetime plans, expired, cancelled, or non-renewing subs.
  */
-export function nextRenewal(sub: Subscription): Date | null {
+export function nextRenewal(sub: Subscription, paidCycles?: { has(key: string): boolean }): Date | null {
   if (sub.billing_cycle === 'lifetime') return null;
   if (sub.status !== 'active' || isExpired(sub)) return null;
 
@@ -78,28 +158,30 @@ export function nextRenewal(sub: Subscription): Date | null {
     i += 1;
     next = sub.billing_cycle === 'monthly' ? addMonths(start, i) : addYears(start, i);
   }
+  if (paidCycles && isSameDay(next, now) && paidCycles.has(cycleKey(sub.id, format(next, 'yyyy-MM-dd')))) {
+    i += 1;
+    next = sub.billing_cycle === 'monthly' ? addMonths(start, i) : addYears(start, i);
+  }
   if (sub.end_date && isBefore(startOfDay(parseISO(sub.end_date)), next)) return null;
   if (!sub.auto_renew && i > 0) return null; // won't renew again
   return next;
 }
 
 /**
- * Start of the billing cycle we are currently in. The billing/renewal day
- * belongs to the cycle that ENDS on it, not the one starting: on 25 Jul a
- * sub billing on the 25th is still inside its 25 Jun–25 Jul cycle (the one
- * renewing today). This keeps `currentCycleStart + one period === nextRenewal`
- * on the boundary day — the invariant isPaid() and the History grouping rely
- * on. (Advancing past `now` here would make "renews today" and "current cycle"
- * disagree, leaving a paid subscription showing unpaid on its renewal day.)
+ * Start of the billing cycle we are currently in (most recent billing date <= today,
+ * floored at start_date before the subscription begins). The renewal day itself
+ * starts the new cycle (`next <= now`), matching `start_date` on day 1 so a
+ * renewal due today can be marked paid immediately on both Ledger and History.
+ * Lifetime and non-auto-renewing subscriptions only ever have one cycle at `start_date`.
  */
 export function currentCycleStart(sub: Subscription): Date {
   const start = startOfDay(parseISO(sub.start_date));
-  if (sub.billing_cycle === 'lifetime') return start;
+  if (sub.billing_cycle === 'lifetime' || !sub.auto_renew) return start;
   const now = today();
   let prev = start;
   for (let i = 1; ; i++) {
     const next = sub.billing_cycle === 'monthly' ? addMonths(start, i) : addYears(start, i);
-    if (!isBefore(next, now)) return prev; // stop once next reaches today (next >= now)
+    if (isBefore(now, next)) return prev; // stop once next is strictly in the future (next > now)
     prev = next;
   }
 }
@@ -143,12 +225,70 @@ export function isOverdue(sub: Subscription, paidCycles: { has(key: string): boo
   return daysUntil(currentCycleStart(sub)) < 0;
 }
 
-/** Normalized monthly cost for totals (yearly / 12, lifetime = 0 recurring). */
+/**
+ * Is the subscription's current billing cycle due today and still unpaid?
+ * Excludes lifetime, paused/cancelled, and expired subscriptions — same
+ * lifecycle guards as isOverdue(). Naturally false before start_date.
+ */
+export function isDueToday(sub: Subscription, paidCycles: { has(key: string): boolean }): boolean {
+  if (sub.status !== 'active' || sub.billing_cycle === 'lifetime' || isExpired(sub)) return false;
+  if (isPaid(sub, paidCycles)) return false;
+  return daysUntil(currentCycleStart(sub)) === 0;
+}
+
+/**
+ * Current active normalized monthly cost (Stats A):
+ * 0 for inactive, expired, lifetime, or free-trial subscriptions ($0 right now);
+ * otherwise `effectiveCost(sub)` (yearly / 12) so active promotions reflect the
+ * discounted rate currently being paid and switch to full `cost` once over.
+ */
 export function monthlyCost(sub: Subscription): number {
-  if (sub.status !== 'active' || isExpired(sub)) return 0;
-  if (sub.billing_cycle === 'monthly') return Number(sub.cost);
-  if (sub.billing_cycle === 'yearly') return Number(sub.cost) / 12;
+  if (sub.status !== 'active' || isExpired(sub) || isInTrial(sub)) return 0;
+  if (sub.billing_cycle === 'monthly') return effectiveCost(sub);
+  if (sub.billing_cycle === 'yearly') return effectiveCost(sub) / 12;
   return 0;
+}
+
+/**
+ * Projected spend over the next 12 months (Stats A):
+ * Sums the actual `cycleCost` of each scheduled billing cycle in the upcoming
+ * 1-year window, accounting for remaining promo cycles, free trials, `auto_renew`,
+ * and `end_date` (e.g. 3 × $5 + 9 × $20 = $195).
+ */
+export function annualCost(sub: Subscription): number {
+  if (sub.status !== 'active' || isExpired(sub) || sub.billing_cycle === 'lifetime') return 0;
+  const start = startOfDay(parseISO(sub.start_date));
+  const endDate = sub.end_date ? startOfDay(parseISO(sub.end_date)) : null;
+
+  if (!hasStarted(sub)) {
+    const horizon = addYears(today(), 1);
+    let sum = 0;
+    for (let i = 0; ; i++) {
+      if (!sub.auto_renew && i > 0) break;
+      const cs = sub.billing_cycle === 'monthly' ? addMonths(start, i) : addYears(start, i);
+      if (!isBefore(cs, horizon)) break;
+      if (endDate && isBefore(endDate, cs)) break;
+      sum += cycleCost(sub, cs);
+    }
+    return sum;
+  }
+
+  const current = currentCycleStart(sub);
+  if (!sub.auto_renew) {
+    return endDate && isBefore(endDate, start) ? 0 : cycleCost(sub, start);
+  }
+  const maxCycles = sub.billing_cycle === 'monthly' ? 12 : 1;
+  let startIdx = 0;
+  while (isBefore(sub.billing_cycle === 'monthly' ? addMonths(start, startIdx) : addYears(start, startIdx), current)) {
+    startIdx++;
+  }
+  let sum = 0;
+  for (let k = 0; k < maxCycles; k++) {
+    const cs = sub.billing_cycle === 'monthly' ? addMonths(start, startIdx + k) : addYears(start, startIdx + k);
+    if (endDate && isBefore(endDate, cs)) break;
+    sum += cycleCost(sub, cs);
+  }
+  return sum;
 }
 
 /**
@@ -225,9 +365,16 @@ export function renewalText(
     };
   }
 
-  const next = nextRenewal(sub);
+  const next = nextRenewal(sub, paidCycles);
   if (!next) return { text: sub.auto_renew ? 'no further renewal' : 'auto-renew off', urgent: false, overdue: false };
   const days = daysUntil(next);
+  if (days > 0 && isFirstFullPriceCycle(sub, next)) {
+    return {
+      text: `promo ends ${days === 1 ? 'tomorrow' : `in ${days}d`} · ${fmtMoney(Number(sub.cost), sub.currency)} from ${format(next, 'd MMM')}`,
+      urgent: days <= sub.reminder_days,
+      overdue: false,
+    };
+  }
   return {
     text: `renews ${days === 0 ? 'today' : days === 1 ? 'tomorrow' : `in ${days}d`} · ${format(next, 'd MMM')}`,
     urgent: days <= sub.reminder_days,

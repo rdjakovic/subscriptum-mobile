@@ -79,8 +79,8 @@ export default function App() {
 
   // Keep OS-level reminders in sync with the ledger.
   useEffect(() => {
-    if (!loading && permission === 'granted') void scheduleReminders(subscriptions);
-  }, [subscriptions, loading, permission, scheduleReminders]);
+    if (!loading && permission === 'granted') void scheduleReminders(subscriptions, paidCycles);
+  }, [subscriptions, paidCycles, loading, permission, scheduleReminders]);
 
   const notifications = useMemo(
     () => buildNotifications(subscriptions, paidCycles).filter(n => !dismissed.includes(n.id)),
@@ -121,7 +121,7 @@ export default function App() {
             {page === 'history' ? (
               <HistoryPage mode={mode} />
             ) : page === 'statistics' ? (
-              <StatisticsPage subscriptions={subscriptions} />
+              <StatisticsPage subscriptions={subscriptions} paidCycles={paidCycles} />
             ) : (
               <SettingsPage />
             )}
@@ -135,7 +135,7 @@ export default function App() {
           ListHeaderComponent={
             <>
               {header}
-              <NextChargeLine subscriptions={subscriptions} />
+              <NextChargeLine subscriptions={subscriptions} paidCycles={paidCycles} />
               <FilterBar />
               {error && <Text style={s.error}>{error}</Text>}
             </>

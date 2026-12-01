@@ -21,14 +21,14 @@ import { cycleKey } from '../lib/dates';
 function mkSub(overrides: Partial<Subscription> = {}): Subscription {
   return {
     id: 'sub-1', name: 'Test', description: '', category: 'Other', cost: 10, currency: 'USD',
-    billing_cycle: 'monthly', start_date: '2025-12-25', trial_start_date: null, end_date: null, last_paid_date: null,
+    billing_cycle: 'monthly', start_date: '2025-12-25', trial_start_date: null, promo_cost: null, promo_end_date: null, end_date: null, last_paid_date: null,
     email: '', payment_method: '', website_url: '', auto_renew: true, status: 'active',
     reminder_days: 7, notes: '', color: '#000', created_at: '', updated_at: '',
     ...overrides,
   };
 }
 
-// Frozen on a billing day → current cycle for the mkSub default is 2026-06-25.
+// Frozen on a billing day → current cycle for the mkSub default is 2026-07-25 (the cycle renewing today).
 beforeEach(() => {
   vi.clearAllMocks();
   vi.useFakeTimers();
@@ -40,19 +40,23 @@ beforeEach(() => {
 });
 afterEach(() => vi.useRealTimers());
 
-const CURRENT = '2026-06-25';
+const CURRENT = '2026-07-25';
 
 describe('filterSubscriptions — payment filter reads paidCycles', () => {
-  it('splits paid vs unpaid (not yet due) vs overdue — mutually exclusive, matching the Ledger badge', () => {
+  it('splits paid vs unpaid (including due today) vs overdue — mutually exclusive, matching the Ledger badge', () => {
     const base = useSubscriptionStore.getState();
     const state = {
       ...base,
       subscriptions: [
-        mkSub({ id: 'a' }),                            // paid below
-        mkSub({ id: 'b', start_date: '2026-07-25' }),  // unpaid, due today — not overdue
-        mkSub({ id: 'c' }),                             // unpaid, default start_date — current cycle 2026-06-25, overdue
+        mkSub({ id: 'a' }),                            // paid below (for today's 2026-07-25 renewal)
+        mkSub({ id: 'b' }),                            // unpaid, due today (2026-07-25) — not overdue
+        mkSub({ id: 'c', start_date: '2025-12-20' }),  // unpaid, current cycle 2026-07-20 — overdue
       ],
-      paidCycles: new Map([[cycleKey('a', CURRENT), '2026-07-01']]),
+      paidCycles: new Map([
+        [cycleKey('a', '2026-06-25'), '2026-06-25'],
+        [cycleKey('a', CURRENT), '2026-07-25'],
+        [cycleKey('b', '2026-06-25'), '2026-06-25'],   // 'b' paid last month, due today
+      ]),
     };
     expect(filterSubscriptions({ ...state, paymentFilter: 'paid' }).map(s => s.id)).toEqual(['a']);
     expect(filterSubscriptions({ ...state, paymentFilter: 'unpaid' }).map(s => s.id)).toEqual(['b']);
@@ -126,6 +130,21 @@ describe('markHistoryCyclePaid / removeHistoryCyclePaid', () => {
     const paid = useSubscriptionStore.getState().paidCycles;
     expect(paid.has(cycleKey('x', '2026-05-25'))).toBe(false);
     expect(paid.has(cycleKey('x', CURRENT))).toBe(true); // other cycles untouched
+  });
+
+  it('records promo_cost for cycles before promo_end_date and full cost from promo_end_date onward', async () => {
+    const promo = mkSub({
+      id: 'p', start_date: '2026-05-25', cost: 20, promo_cost: 5, promo_end_date: '2026-07-25',
+    });
+    await useSubscriptionStore.getState().markHistoryCyclePaid(promo, '2026-06-25', '2026-06-25');
+    expect(api.addHistoryRecord).toHaveBeenLastCalledWith('neon', expect.objectContaining({
+      cycle_start: '2026-06-25', amount: 5,
+    }));
+
+    await useSubscriptionStore.getState().togglePaid(promo, true);
+    expect(api.addHistoryRecord).toHaveBeenLastCalledWith('neon', expect.objectContaining({
+      cycle_start: '2026-07-25', amount: 20,
+    }));
   });
 });
 

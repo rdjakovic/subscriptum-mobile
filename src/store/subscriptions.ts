@@ -2,7 +2,7 @@ import { create } from 'zustand';
 import type { Subscription, SubscriptionInput, BillingCycle, SubscriptionStatus } from '../lib/types';
 import * as api from '../lib/api';
 import type { DataMode } from '../lib/api';
-import { nextRenewal, daysUntil, currentCycleStart, isPaid, isExpired, todayISO, cycleKey, hasStarted, isOverdue } from '../lib/dates';
+import { nextRenewal, daysUntil, currentCycleStart, isPaid, isExpired, todayISO, cycleKey, hasStarted, isOverdue, cycleCost } from '../lib/dates';
 import { usePreferencesStore } from './preferences';
 import { format } from 'date-fns';
 
@@ -109,7 +109,7 @@ export const useSubscriptionStore = create<SubscriptionState>((set, get) => ({
       billing_cycle: sub.billing_cycle,
       cycle_start: cycleStart,
       paid_on: paidOn,
-      amount: Number(sub.cost),
+      amount: cycleCost(sub, cycleStart),
       currency: sub.currency,
       color: sub.color,
     });
@@ -131,8 +131,8 @@ export const useSubscriptionStore = create<SubscriptionState>((set, get) => ({
 }));
 
 /** Days until next renewal; non-renewing subs (lifetime, paused, cancelled, expired) sort last. */
-function renewalRank(sub: Subscription): number {
-  const next = nextRenewal(sub);
+function renewalRank(sub: Subscription, paidCycles: { has(key: string): boolean }): number {
+  const next = nextRenewal(sub, paidCycles);
   return next ? daysUntil(next) : Number.MAX_SAFE_INTEGER;
 }
 
@@ -160,5 +160,5 @@ export function filterSubscriptions(state: SubscriptionState): Subscription[] {
       if (q && !`${s.name} ${s.description} ${s.category} ${s.notes} ${s.email}`.toLowerCase().includes(q)) return false;
       return true;
     })
-    .sort((a, b) => renewalRank(a) - renewalRank(b) || a.name.localeCompare(b.name));
+    .sort((a, b) => renewalRank(a, state.paidCycles) - renewalRank(b, state.paidCycles) || a.name.localeCompare(b.name));
 }

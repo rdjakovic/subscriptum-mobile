@@ -2,7 +2,7 @@ import { describe, it, expect, afterEach, vi } from 'vitest';
 import { format, parseISO } from 'date-fns';
 import type { Subscription } from './types';
 import {
-  nextRenewal, currentCycleStart, isPaid, cycleKey, allCycleStarts, daysUntil, isOverdue, hasStarted,
+  nextRenewal, currentCycleStart, isPaid, cycleKey, allCycleStarts, daysUntil, isOverdue, isDueToday, hasStarted, renewalText,
 } from './dates';
 import { buildNotifications } from './reminders';
 
@@ -24,7 +24,7 @@ const NEXT_CYCLE = '2026-09-17';  // start_date + 1 billing month
 function mkSub(overrides: Partial<Subscription> = {}): Subscription {
   return {
     id: 'sub-1', name: 'Test', description: '', category: 'Other', cost: 10, currency: 'USD',
-    billing_cycle: 'monthly', start_date: TOMORROW, trial_start_date: null, end_date: null, last_paid_date: null,
+    billing_cycle: 'monthly', start_date: TOMORROW, trial_start_date: null, promo_cost: null, promo_end_date: null, end_date: null, last_paid_date: null,
     email: '', payment_method: '', website_url: '', auto_renew: true, status: 'active',
     reminder_days: 7, notes: '', color: '#000', created_at: '', updated_at: '',
     ...overrides,
@@ -70,26 +70,57 @@ describe('Scenario: subscription created with due date (start_date) = tomorrow',
   });
 
   describe('tomorrow — the due date itself, unpaid', () => {
-    it('Ledger shows "renews today", is Unpaid (not Overdue), and NOT yet overdue', () => {
+    it('Ledger shows "renews today", is Due today (unpaid, not Overdue), and NOT yet overdue', () => {
       freezeToday(TOMORROW);
       const sub = mkSub();
       expect(hasStarted(sub)).toBe(true); // badge now shows
-      expect(daysUntil(nextRenewal(sub)!)).toBe(0);
+      expect(daysUntil(nextRenewal(sub, new Set())!)).toBe(0);
       expect(isPaid(sub, new Set())).toBe(false);
+      expect(isDueToday(sub, new Set())).toBe(true);
       expect(isOverdue(sub, new Set())).toBe(false); // due today, not overdue yet
       expect(buildNotifications([sub], new Set()).some(n => n.kind === 'overdue')).toBe(false);
     });
   });
 
   describe('tomorrow — marked paid on the due date itself', () => {
-    it('flips to Paid immediately; the renewal countdown text is unaffected by paying', () => {
+    it('flips to Paid immediately and advances the renewal countdown past today', () => {
       freezeToday(TOMORROW);
       const sub = mkSub();
       const paid = new Set([cycleKey(sub.id, TOMORROW)]); // what togglePaid(sub, true) records
       expect(isPaid(sub, paid)).toBe(true);
+      expect(isDueToday(sub, paid)).toBe(false);
       expect(isOverdue(sub, paid)).toBe(false);
-      expect(daysUntil(nextRenewal(sub)!)).toBe(0); // still "renews today" — paying doesn't move the date
-      expect(buildNotifications([sub], paid).some(n => n.kind === 'overdue')).toBe(false);
+      expect(format(nextRenewal(sub, paid)!, 'yyyy-MM-dd')).toBe(NEXT_CYCLE);
+      expect(renewalText(sub, paid)).toEqual({ text: 'renews in 31d · 17 Sep', urgent: false, overdue: false });
+      expect(buildNotifications([sub], paid)).toHaveLength(0);
+    });
+  });
+
+  describe('next month — ongoing subscription arrives at its renewal day (first cycle already paid)', () => {
+    it('opens the new cycle on the renewal day (Due today on Ledger, listed in History) and lets you pay it immediately', () => {
+      freezeToday(NEXT_CYCLE); // 2026-09-17
+      const sub = mkSub();
+      const paidFirst = new Set([cycleKey(sub.id, TOMORROW)]);
+
+      // Before paying the renewal today:
+      expect(format(currentCycleStart(sub), 'yyyy-MM-dd')).toBe(NEXT_CYCLE);
+      expect(isPaid(sub, paidFirst)).toBe(false);
+      expect(isDueToday(sub, paidFirst)).toBe(true);
+      expect(isOverdue(sub, paidFirst)).toBe(false);
+      expect(renewalText(sub, paidFirst)).toEqual({ text: 'renews today · 17 Sep', urgent: true, overdue: false });
+      expect(allCycleStarts(sub)).toEqual([NEXT_CYCLE, TOMORROW]); // History already shows 2026-09-17 as ! CURRENT
+
+      // After marking today's renewal paid:
+      const paidBoth = new Set([cycleKey(sub.id, TOMORROW), cycleKey(sub.id, NEXT_CYCLE)]);
+      expect(isPaid(sub, paidBoth)).toBe(true);
+      expect(isDueToday(sub, paidBoth)).toBe(false);
+      expect(renewalText(sub, paidBoth)).toEqual({ text: 'renews in 30d · 17 Oct', urgent: false, overdue: false });
+      expect(buildNotifications([sub], paidBoth)).toHaveLength(0);
+
+      // And the morning after (2026-09-18), it stays Paid with no false overdue alarm:
+      freezeToday('2026-09-18');
+      expect(isPaid(sub, paidBoth)).toBe(true);
+      expect(isOverdue(sub, paidBoth)).toBe(false);
     });
   });
 

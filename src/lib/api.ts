@@ -2,7 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { format, parseISO, startOfDay, isBefore } from 'date-fns';
 import type { Subscription, SubscriptionInput, PaymentRecord, Category } from './types';
 import { DEFAULT_CATEGORIES } from './types';
-import { currentCycleStart } from './dates';
+import { currentCycleStart, cycleCost } from './dates';
 
 export type DataMode = 'neon' | 'local';
 
@@ -31,7 +31,7 @@ function seed(): Subscription[] {
   const mk = (s: Partial<Subscription>): Subscription => ({
     id: uid(),
     name: '', description: '', category: 'Other', cost: 0, currency: 'USD',
-    billing_cycle: 'monthly', start_date: iso(now), trial_start_date: null, end_date: null, last_paid_date: null, email: '',
+    billing_cycle: 'monthly', start_date: iso(now), trial_start_date: null, promo_cost: null, promo_end_date: null, end_date: null, last_paid_date: null, email: '',
     payment_method: 'Credit card', website_url: '', auto_renew: true,
     status: 'active', reminder_days: 7, notes: '', color: '#D94F2B',
     created_at: stamp, updated_at: stamp, ...s,
@@ -51,8 +51,20 @@ function paymentFor(sub: Subscription, paidOn: string): PaymentRecord {
   return {
     id: uid(), subscription_id: sub.id, subscription_name: sub.name,
     billing_cycle: sub.billing_cycle, cycle_start: cycleStart, paid_on: paidOn,
-    amount: Number(sub.cost), currency: sub.currency, color: sub.color,
+    amount: cycleCost(sub, cycleStart), currency: sub.currency, color: sub.color,
     created_at: new Date().toISOString(),
+  };
+}
+
+function normalizeSub(s: Subscription): Subscription {
+  return {
+    ...s,
+    cost: Number(s.cost),
+    email: s.email ?? '',
+    last_paid_date: s.last_paid_date ?? null,
+    trial_start_date: s.trial_start_date ?? null,
+    promo_cost: s.promo_cost == null ? null : Number(s.promo_cost),
+    promo_end_date: s.promo_end_date ?? null,
   };
 }
 
@@ -85,7 +97,7 @@ async function localRead(): Promise<Subscription[]> {
   const raw = await AsyncStorage.getItem(LS_KEY);
   if (raw) {
     // Backfill fields added after the data was first saved.
-    const data = (JSON.parse(raw) as Subscription[]).map(s => ({ ...s, email: s.email ?? '', last_paid_date: s.last_paid_date ?? null, trial_start_date: s.trial_start_date ?? null }));
+    const data = (JSON.parse(raw) as Subscription[]).map(normalizeSub);
     await initLocalHistory(data, false);
     return data;
   }
@@ -130,19 +142,21 @@ export async function detectMode(): Promise<DataMode> {
 
 export async function fetchSubscriptions(mode: DataMode): Promise<Subscription[]> {
   if (mode === 'local') return localRead();
-  return json(await fetch(`${API_URL}/api/subscriptions`));
+  const rows = await json<Subscription[]>(await fetch(`${API_URL}/api/subscriptions`));
+  return rows.map(normalizeSub);
 }
 
 export async function createSubscription(mode: DataMode, input: SubscriptionInput): Promise<Subscription> {
   if (mode === 'local') {
     const stamp = new Date().toISOString();
-    const sub: Subscription = { ...input, id: uid(), created_at: stamp, updated_at: stamp };
+    const sub: Subscription = normalizeSub({ ...input, id: uid(), created_at: stamp, updated_at: stamp });
     await localWrite([sub, ...(await localRead())]);
     return sub;
   }
-  return json(await fetch(`${API_URL}/api/subscriptions`, {
+  const row = await json<Subscription>(await fetch(`${API_URL}/api/subscriptions`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input),
   }));
+  return normalizeSub(row);
 }
 
 export async function updateSubscription(mode: DataMode, id: string, input: Partial<SubscriptionInput>): Promise<Subscription> {
@@ -150,13 +164,14 @@ export async function updateSubscription(mode: DataMode, id: string, input: Part
     const data = await localRead();
     const idx = data.findIndex(s => s.id === id);
     if (idx === -1) throw new Error('not found');
-    data[idx] = { ...data[idx], ...input, updated_at: new Date().toISOString() };
+    data[idx] = normalizeSub({ ...data[idx], ...input, updated_at: new Date().toISOString() });
     await localWrite(data);
     return data[idx];
   }
-  return json(await fetch(`${API_URL}/api/subscriptions/${id}`, {
+  const row = await json<Subscription>(await fetch(`${API_URL}/api/subscriptions/${id}`, {
     method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input),
   }));
+  return normalizeSub(row);
 }
 
 export async function deleteSubscription(mode: DataMode, id: string): Promise<void> {

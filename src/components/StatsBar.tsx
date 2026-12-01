@@ -2,7 +2,7 @@ import { useMemo } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { C, F } from '../theme';
 import type { Subscription } from '../lib/types';
-import { monthlyCost, nextRenewal, daysUntil, fmtMoney } from '../lib/dates';
+import { monthlyCost, annualCost, cycleCost, isExpired, nextRenewal, daysUntil, fmtMoney } from '../lib/dates';
 
 function Stat({ label, values, sub, accent }: {
   label: string;
@@ -17,7 +17,7 @@ function Stat({ label, values, sub, accent }: {
       <View style={{ marginTop: 6 }}>
         {values.map((v, i) => (
           <Text
-            key={v}
+            key={`${i}:${v}`}
             style={[
               s.value,
               multi && s.valueMulti,
@@ -36,18 +36,27 @@ function Stat({ label, values, sub, accent }: {
   );
 }
 
-function soonestRenewal(subscriptions: Subscription[]): { sub: Subscription; date: Date } | null {
+function soonestRenewal(
+  subscriptions: Subscription[],
+  paidCycles?: { has(key: string): boolean },
+): { sub: Subscription; date: Date } | null {
   let soonest: { sub: Subscription; date: Date } | null = null;
   for (const x of subscriptions) {
-    const d = nextRenewal(x);
+    const d = nextRenewal(x, paidCycles);
     if (d && (!soonest || d < soonest.date)) soonest = { sub: x, date: d };
   }
   return soonest;
 }
 
 /** Single full-width line with the same info as the "Next charge" stat card. */
-export function NextChargeLine({ subscriptions }: { subscriptions: Subscription[] }) {
-  const next = useMemo(() => soonestRenewal(subscriptions), [subscriptions]);
+export function NextChargeLine({
+  subscriptions,
+  paidCycles,
+}: {
+  subscriptions: Subscription[];
+  paidCycles?: { has(key: string): boolean };
+}) {
+  const next = useMemo(() => soonestRenewal(subscriptions, paidCycles), [subscriptions, paidCycles]);
   const nextDays = next ? daysUntil(next.date) : null;
 
   return (
@@ -55,45 +64,56 @@ export function NextChargeLine({ subscriptions }: { subscriptions: Subscription[
       <Text style={s.label}>NEXT CHARGE</Text>
       <Text style={s.lineValue}>{next ? (nextDays === 0 ? 'Today' : `${nextDays}d`) : '—'}</Text>
       <Text style={s.lineSub} numberOfLines={1}>
-        {next ? `${next.sub.name} · ${fmtMoney(Number(next.sub.cost), next.sub.currency)}` : 'nothing scheduled'}
+        {next ? `${next.sub.name} · ${fmtMoney(cycleCost(next.sub, next.date), next.sub.currency)}` : 'nothing scheduled'}
       </Text>
     </View>
   );
 }
 
-export function StatsBar({ subscriptions }: { subscriptions: Subscription[] }) {
+export function StatsBar({
+  subscriptions,
+  paidCycles,
+}: {
+  subscriptions: Subscription[];
+  paidCycles?: { has(key: string): boolean };
+}) {
   const stats = useMemo(() => {
-    // Group monthly costs by currency so mixed currencies are never summed together.
+    // Group current monthly and 12-month projected spend by currency so mixed
+    // currencies are never summed together.
     const monthly = new Map<string, number>();
+    const annual = new Map<string, number>();
     for (const x of subscriptions) {
-      const mc = monthlyCost(x);
-      if (mc === 0) continue;
-      monthly.set(x.currency, (monthly.get(x.currency) ?? 0) + mc);
+      if (x.status !== 'active' || isExpired(x) || x.billing_cycle === 'lifetime') continue;
+      monthly.set(x.currency, (monthly.get(x.currency) ?? 0) + monthlyCost(x));
+      annual.set(x.currency, (annual.get(x.currency) ?? 0) + annualCost(x));
     }
-    // Sort by descending amount so the biggest number shows first.
-    const sorted = [...monthly.entries()].sort((a, b) => b[1] - a[1]);
+    // Sort by descending current monthly spend (falling back to annual for trials).
+    const sortedMonthly = [...monthly.entries()].sort(
+      (a, b) => (b[1] - a[1]) || ((annual.get(b[0]) ?? 0) - (annual.get(a[0]) ?? 0)),
+    );
+    const sortedAnnual = sortedMonthly.map(([cur]) => [cur, annual.get(cur) ?? 0] as const);
 
     const active = subscriptions.filter(x => x.status === 'active').length;
     const lifetime = subscriptions.filter(x => x.billing_cycle === 'lifetime').length;
 
-    return { sorted, active, lifetime, soonest: soonestRenewal(subscriptions) };
-  }, [subscriptions]);
+    return { sortedMonthly, sortedAnnual, active, lifetime, soonest: soonestRenewal(subscriptions, paidCycles) };
+  }, [subscriptions, paidCycles]);
 
   const next = stats.soonest;
   const nextDays = next ? daysUntil(next.date) : null;
 
-  const monthValues = stats.sorted.length ? stats.sorted.map(([cur, amt]) => fmtMoney(amt, cur)) : ['—'];
-  const yearValues = stats.sorted.length ? stats.sorted.map(([cur, amt]) => fmtMoney(amt * 12, cur)) : ['—'];
+  const monthValues = stats.sortedMonthly.length ? stats.sortedMonthly.map(([cur, amt]) => fmtMoney(amt, cur)) : ['—'];
+  const yearValues = stats.sortedAnnual.length ? stats.sortedAnnual.map(([cur, amt]) => fmtMoney(amt, cur)) : ['—'];
 
   return (
     <View style={s.grid}>
-      <Stat label="PER MONTH" accent values={monthValues} sub="recurring, normalized" />
-      <Stat label="PER YEAR" values={yearValues} sub="projected annual" />
+      <Stat label="PER MONTH" accent values={monthValues} sub="current active rate" />
+      <Stat label="PER YEAR" values={yearValues} sub="next 12 months" />
       <Stat label="ACTIVE" values={[String(stats.active)]} sub={`${stats.lifetime} lifetime owned`} />
       <Stat
         label="NEXT CHARGE"
         values={[next ? (nextDays === 0 ? 'Today' : `${nextDays}d`) : '—']}
-        sub={next ? `${next.sub.name} · ${fmtMoney(Number(next.sub.cost), next.sub.currency)}` : 'nothing scheduled'}
+        sub={next ? `${next.sub.name} · ${fmtMoney(cycleCost(next.sub, next.date), next.sub.currency)}` : 'nothing scheduled'}
       />
     </View>
   );

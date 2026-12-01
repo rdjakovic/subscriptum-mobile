@@ -7,21 +7,41 @@ import { C, F } from '../theme';
 import type { Subscription, SubscriptionInput, BillingCycle, SubscriptionStatus } from '../lib/types';
 import { CURRENCIES, PAYMENT_METHODS, SWATCHES } from '../lib/types';
 import { isValid, parseISO } from 'date-fns';
-import { fmtDate, todayISO, trialEndDate, trialPresetOf } from '../lib/dates';
-import type { TrialPreset } from '../lib/dates';
+import { fmtDate, fmtMoney, todayISO, trialEndDate, trialPresetOf, promoEndDate, promoPresetOf } from '../lib/dates';
+import type { TrialPreset, PromoPreset } from '../lib/dates';
 import { useCategoryStore } from '../store/categories';
 import { useSubscriptionStore } from '../store/subscriptions';
 
-const TRIAL_OPTIONS: { value: TrialPreset; label: string }[] = [
+type OfferMode = 'none' | 'trial' | 'promo';
+
+const OFFER_MODES: { value: OfferMode; label: string }[] = [
   { value: 'none', label: 'NONE' },
+  { value: 'trial', label: 'FREE TRIAL' },
+  { value: 'promo', label: 'PROMOTION' },
+];
+
+const TRIAL_OPTIONS: { value: Exclude<TrialPreset, 'none'>; label: string }[] = [
   { value: '7d', label: '7 DAYS' },
   { value: '1m', label: '1 MONTH' },
   { value: 'custom', label: 'CUSTOM' },
 ];
 
+const MONTHLY_PROMO_OPTIONS: { value: Exclude<PromoPreset, 'none'>; label: string }[] = [
+  { value: '1m', label: '1 MO' },
+  { value: '3m', label: '3 MO' },
+  { value: '6m', label: '6 MO' },
+  { value: '1y', label: '1 YR' },
+  { value: 'custom', label: 'CUSTOM' },
+];
+
+const YEARLY_PROMO_OPTIONS: { value: Exclude<PromoPreset, 'none'>; label: string }[] = [
+  { value: '1y', label: '1 YEAR' },
+  { value: 'custom', label: 'CUSTOM' },
+];
+
 const EMPTY: SubscriptionInput = {
   name: '', description: '', category: 'Streaming', cost: 0, currency: 'USD',
-  billing_cycle: 'monthly', start_date: todayISO(), trial_start_date: null, end_date: null, last_paid_date: null, email: '',
+  billing_cycle: 'monthly', start_date: todayISO(), trial_start_date: null, promo_cost: null, promo_end_date: null, end_date: null, last_paid_date: null, email: '',
   payment_method: 'Credit card', website_url: '', auto_renew: true,
   status: 'active', reminder_days: 7, notes: '', color: SWATCHES[0],
 };
@@ -58,8 +78,12 @@ export function SubscriptionForm({
   onClose: () => void;
 }) {
   const [form, setForm] = useState<SubscriptionInput>(EMPTY);
-  const [trialPreset, setTrialPreset] = useState<TrialPreset>('none');
+  const [offerMode, setOfferMode] = useState<OfferMode>('none');
+  const [trialPreset, setTrialPreset] = useState<Exclude<TrialPreset, 'none'>>('7d');
   const [customDays, setCustomDays] = useState('');
+  const [promoPreset, setPromoPreset] = useState<Exclude<PromoPreset, 'none'>>('3m');
+  const [promoCost, setPromoCost] = useState('');
+  const [customPromo, setCustomPromo] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [openedFor, setOpenedFor] = useState<string | null>('unopened');
@@ -75,8 +99,23 @@ export function SubscriptionForm({
     if (openKey) {
       setForm(initial ? { ...initial, cost: Number(initial.cost), start_date: initial.trial_start_date ?? initial.start_date } : EMPTY);
       const trial = initial ? trialPresetOf(initial) : { preset: 'none' as TrialPreset, days: 0 };
-      setTrialPreset(trial.preset);
+      const promo = initial ? promoPresetOf(initial) : { preset: 'none' as PromoPreset, months: 0 };
+      setOfferMode(trial.preset !== 'none' ? 'trial' : promo.preset !== 'none' ? 'promo' : 'none');
+      setTrialPreset(trial.preset === 'none' ? '7d' : trial.preset);
       setCustomDays(trial.preset === 'custom' ? String(trial.days) : '');
+      setPromoPreset(
+        promo.preset === 'none'
+          ? (initial?.billing_cycle === 'yearly' ? '1y' : '3m')
+          : promo.preset,
+      );
+      setPromoCost(initial?.promo_cost != null ? String(initial.promo_cost) : '');
+      if (promo.preset !== 'custom') {
+        setCustomPromo('');
+      } else if (initial?.billing_cycle === 'yearly' && promo.months % 12 === 0) {
+        setCustomPromo(String(promo.months / 12));
+      } else {
+        setCustomPromo(String(promo.months));
+      }
       setError(null);
       setSaving(false);
     }
@@ -86,18 +125,38 @@ export function SubscriptionForm({
     setForm(f => ({ ...f, [key]: value }));
 
   const isLifetime = form.billing_cycle === 'lifetime';
+  const isYearly = form.billing_cycle === 'yearly';
+  const hasTrial = !isLifetime && offerMode === 'trial';
+  const hasPromo = !isLifetime && offerMode === 'promo';
   const categoryNames = useCategoryStore(st => st.categories).map(c => c.name);
 
-  const hasTrial = !isLifetime && trialPreset !== 'none';
+  // isValid: "2026-02-31" passes DATE_RE but isn't a date, and format() would throw on it mid-render.
+  const startDateValid = DATE_RE.test(form.start_date) && isValid(parseISO(form.start_date));
+
   const customDaysNum = Number(customDays);
   const customDaysValid = /^\d+$/.test(customDays) && customDaysNum >= 1 && customDaysNum <= 365;
   // First paid day; null while the start date or custom length is still invalid.
   const billingStart = !hasTrial
     ? form.start_date
-    // isValid: "2026-02-31" passes DATE_RE but isn't a date, and format() would throw on it mid-render.
-    : !DATE_RE.test(form.start_date) || !isValid(parseISO(form.start_date)) || (trialPreset === 'custom' && !customDaysValid)
+    : !startDateValid || (trialPreset === 'custom' && !customDaysValid)
       ? null
-      : trialEndDate(form.start_date, trialPreset as Exclude<TrialPreset, 'none'>, customDaysNum);
+      : trialEndDate(form.start_date, trialPreset, customDaysNum);
+
+  const effectivePromoPreset: Exclude<PromoPreset, 'none'> =
+    isYearly && promoPreset !== 'custom' ? '1y' : promoPreset;
+  const promoCostTrim = promoCost.trim().replace(',', '.');
+  const promoCostNum = promoCostTrim === '' ? NaN : Number(promoCostTrim);
+  const promoCostValid = Number.isFinite(promoCostNum) && promoCostNum >= 0;
+  const customPromoNum = Number(customPromo);
+  const maxCustomPromo = isYearly ? 10 : 60;
+  const customPromoValid = /^\d+$/.test(customPromo) && customPromoNum >= 1 && customPromoNum <= maxCustomPromo;
+  const customPromoMonths = isYearly ? customPromoNum * 12 : customPromoNum;
+  const computedPromoEnd = !hasPromo
+    ? null
+    : !startDateValid || (effectivePromoPreset === 'custom' && !customPromoValid)
+      ? null
+      : promoEndDate(form.start_date, effectivePromoPreset, customPromoMonths);
+
   // Moving the billing start shifts every cycle, so existing payment records
   // (keyed by cycle start) may stop lining up with a cycle.
   const historyCount = initial ? [...paidCycles.keys()].filter(k => k.startsWith(`${initial.id}:`)).length : 0;
@@ -105,9 +164,24 @@ export function SubscriptionForm({
 
   const submit = async () => {
     if (!form.name.trim()) { setError('A name is required.'); return; }
-    if (!DATE_RE.test(form.start_date) || !isValid(parseISO(form.start_date))) { setError('Start date must be a real date, YYYY-MM-DD.'); return; }
-    if (form.end_date && !DATE_RE.test(form.end_date)) { setError('End date must be YYYY-MM-DD.'); return; }
+    if (!startDateValid) { setError('Start date must be a real date, YYYY-MM-DD.'); return; }
+    if (form.end_date && (!DATE_RE.test(form.end_date) || !isValid(parseISO(form.end_date)))) {
+      setError('End date must be a real date, YYYY-MM-DD.');
+      return;
+    }
     if (billingStart === null) { setError('Trial length must be a whole number of days, 1–365.'); return; }
+    if (hasPromo) {
+      if (!promoCostValid) { setError('Enter a valid promotional price (0 or more).'); return; }
+      const regularCost = Number(form.cost) || 0;
+      if (regularCost > 0 && promoCostNum >= regularCost) {
+        setError('Promotional price must be lower than the regular cost per cycle.');
+        return;
+      }
+      if (computedPromoEnd === null) {
+        setError(isYearly ? 'Promotion length must be 1–10 years.' : 'Promotion length must be 1–60 months.');
+        return;
+      }
+    }
     setSaving(true);
     setError(null);
     try {
@@ -117,6 +191,8 @@ export function SubscriptionForm({
         cost: Number(form.cost) || 0,
         start_date: billingStart,
         trial_start_date: hasTrial ? form.start_date : null,
+        promo_cost: hasPromo ? promoCostNum : null,
+        promo_end_date: hasPromo ? computedPromoEnd : null,
         end_date: isLifetime ? null : form.end_date || null,
         auto_renew: isLifetime ? false : form.auto_renew,
       });
@@ -162,7 +238,7 @@ export function SubscriptionForm({
           </Field>
 
           <View style={s.twoCol}>
-            <Field label={isLifetime ? 'ONE-TIME PRICE' : 'COST PER CYCLE'}>
+            <Field label={isLifetime ? 'ONE-TIME PRICE' : hasPromo ? 'REGULAR COST / CYCLE' : 'COST PER CYCLE'}>
               <TextInput
                 style={s.input} keyboardType="decimal-pad"
                 value={String(form.cost)} onChangeText={v => set('cost', Number(v.replace(',', '.')) || 0)}
@@ -194,32 +270,81 @@ export function SubscriptionForm({
           </View>
 
           {!isLifetime && (
-            <Field label="FREE TRIAL">
-              <View style={s.segment}>
-                {TRIAL_OPTIONS.map(o => (
-                  <Pressable key={o.value} onPress={() => setTrialPreset(o.value)} style={[s.segmentBtn, trialPreset === o.value && s.segmentBtnActive]}>
-                    <Text style={[s.segmentText, trialPreset === o.value && s.segmentTextActive]}>{o.label}</Text>
-                  </Pressable>
-                ))}
-              </View>
-              {trialPreset === 'custom' && (
-                <View style={s.daysRow}>
-                  <TextInput
-                    style={[s.input, s.daysInput]} keyboardType="number-pad"
-                    value={customDays} onChangeText={setCustomDays}
-                    placeholder="14" placeholderTextColor={C.inkFaint}
-                    accessibilityLabel="Trial length in days"
-                  />
-                  <Text style={s.switchLabel}>days</Text>
+            <Field label="INTRODUCTORY OFFER">
+              <View style={s.offerWrap}>
+                <View style={s.segment}>
+                  {OFFER_MODES.map(m => (
+                    <Pressable key={m.value} onPress={() => setOfferMode(m.value)} style={[s.segmentBtn, offerMode === m.value && s.segmentBtnActive]}>
+                      <Text style={[s.segmentText, offerMode === m.value && s.segmentTextActive]}>{m.label}</Text>
+                    </Pressable>
+                  ))}
                 </View>
-              )}
-              {hasTrial && (
-                <Text style={s.hint}>
-                  {billingStart
-                    ? `Start date is when the trial began. First charge: ${fmtDate(billingStart)}`
-                    : 'Enter a valid start date and a trial length of 1–365 days'}
-                </Text>
-              )}
+
+                {hasTrial && (
+                  <View style={s.subOffer}>
+                    <View style={s.segment}>
+                      {TRIAL_OPTIONS.map(o => (
+                        <Pressable key={o.value} onPress={() => setTrialPreset(o.value)} style={[s.segmentBtn, trialPreset === o.value && s.segmentBtnActive]}>
+                          <Text style={[s.segmentText, trialPreset === o.value && s.segmentTextActive]}>{o.label}</Text>
+                        </Pressable>
+                      ))}
+                    </View>
+                    {trialPreset === 'custom' && (
+                      <View style={s.daysRow}>
+                        <TextInput
+                          style={[s.input, s.daysInput]} keyboardType="number-pad"
+                          value={customDays} onChangeText={setCustomDays}
+                          placeholder="14" placeholderTextColor={C.inkFaint}
+                          accessibilityLabel="Trial length in days"
+                        />
+                        <Text style={s.switchLabel}>days</Text>
+                      </View>
+                    )}
+                    <Text style={s.hint}>
+                      {billingStart
+                        ? `Start date is when the trial began. First charge: ${fmtDate(billingStart)}`
+                        : 'Enter a valid start date and a trial length of 1–365 days'}
+                    </Text>
+                  </View>
+                )}
+
+                {hasPromo && (
+                  <View style={s.promoBox}>
+                    <View style={s.promoPriceRow}>
+                      <Text style={s.promoPriceLabel}>Promo price</Text>
+                      <TextInput
+                        style={[s.input, s.promoPriceInput]} keyboardType="decimal-pad"
+                        value={promoCost} onChangeText={setPromoCost}
+                        placeholder="5.00" placeholderTextColor={C.inkFaint}
+                        accessibilityLabel="Promotional price per cycle"
+                      />
+                    </View>
+                    <View style={s.segment}>
+                      {(isYearly ? YEARLY_PROMO_OPTIONS : MONTHLY_PROMO_OPTIONS).map(o => (
+                        <Pressable key={o.value} onPress={() => setPromoPreset(o.value)} style={[s.segmentBtn, effectivePromoPreset === o.value && s.segmentBtnActive]}>
+                          <Text style={[s.segmentText, effectivePromoPreset === o.value && s.segmentTextActive]}>{o.label}</Text>
+                        </Pressable>
+                      ))}
+                    </View>
+                    {effectivePromoPreset === 'custom' && (
+                      <View style={s.daysRow}>
+                        <TextInput
+                          style={[s.input, s.daysInput]} keyboardType="number-pad"
+                          value={customPromo} onChangeText={setCustomPromo}
+                          placeholder={isYearly ? '2' : '4'} placeholderTextColor={C.inkFaint}
+                          accessibilityLabel={`Promotion length in ${isYearly ? 'years' : 'months'}`}
+                        />
+                        <Text style={s.switchLabel}>{isYearly ? 'years' : 'months'}</Text>
+                      </View>
+                    )}
+                    <Text style={s.hint}>
+                      {computedPromoEnd && promoCostValid
+                        ? `Promo: ${fmtMoney(promoCostNum, form.currency)} / ${isYearly ? 'yr' : 'mo'} until ${fmtDate(computedPromoEnd)} · Regular ${fmtMoney(Number(form.cost) || 0, form.currency)} starts ${fmtDate(computedPromoEnd)}`
+                        : `Enter promo price and duration (${isYearly ? '1–10 years' : '1–60 months'})`}
+                    </Text>
+                  </View>
+                )}
+              </View>
             </Field>
           )}
 
@@ -316,6 +441,12 @@ const s = StyleSheet.create({
     paddingHorizontal: 12, paddingVertical: 9, fontFamily: F.mono, fontSize: 14, color: C.ink,
   },
   textarea: { minHeight: 72, textAlignVertical: 'top' },
+  offerWrap: { gap: 8 },
+  subOffer: { gap: 8 },
+  promoBox: { borderLeftWidth: 2, borderColor: C.gold, paddingLeft: 10, gap: 8 },
+  promoPriceRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  promoPriceLabel: { fontFamily: F.mono, fontSize: 12, color: C.inkSoft },
+  promoPriceInput: { width: 120 },
   daysRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   daysInput: { width: 90 },
   hint: { fontFamily: F.mono, fontSize: 10, color: C.inkFaint },

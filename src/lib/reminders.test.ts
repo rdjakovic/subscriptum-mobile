@@ -6,7 +6,7 @@ import { cycleKey, isOverdue } from './dates';
 function mkSub(overrides: Partial<Subscription> = {}): Subscription {
   return {
     id: 'sub-1', name: 'Test', description: '', category: 'Other', cost: 10, currency: 'USD',
-    billing_cycle: 'monthly', start_date: '2025-12-25', trial_start_date: null, end_date: null, last_paid_date: null,
+    billing_cycle: 'monthly', start_date: '2025-12-25', trial_start_date: null, promo_cost: null, promo_end_date: null, end_date: null, last_paid_date: null,
     email: '', payment_method: '', website_url: '', auto_renew: true, status: 'active',
     reminder_days: 7, notes: '', color: '#000', created_at: '', updated_at: '',
     ...overrides,
@@ -33,13 +33,17 @@ describe('buildNotifications — overdue depends on paidCycles', () => {
     expect(kinds([mkSub()], paid)).not.toContain('overdue');
   });
 
-  it('regression: a paid sub on its renewal day is neither overdue nor duplicated', () => {
-    freezeToday('2026-07-25'); // renews today; current cycle 2026-06-25 is paid
-    const paid = new Set([cycleKey('sub-1', '2026-06-25')]);
-    const notes = buildNotifications([mkSub()], paid);
-    expect(notes.some(n => n.kind === 'overdue')).toBe(false);
-    // "renews today" is within the 7-day reminder window, so a renewal notice appears.
-    expect(notes.some(n => n.kind === 'renewal')).toBe(true);
+  it('on the renewal day: emits a renewal notice (not overdue) while unpaid, and clears once today is paid', () => {
+    freezeToday('2026-07-25'); // renews today; previous cycle 2026-06-25 was paid
+    const paidPrevOnly = new Set([cycleKey('sub-1', '2026-06-25')]);
+    const unpaidNotes = buildNotifications([mkSub()], paidPrevOnly);
+    expect(unpaidNotes.some(n => n.kind === 'overdue')).toBe(false);
+    expect(unpaidNotes.some(n => n.kind === 'renewal')).toBe(true);
+
+    // Once today's renewal (2026-07-25) is marked paid, next renewal is 31 days out (> reminder_days).
+    const paidToday = new Set([cycleKey('sub-1', '2026-06-25'), cycleKey('sub-1', '2026-07-25')]);
+    const paidNotes = buildNotifications([mkSub()], paidToday);
+    expect(paidNotes).toHaveLength(0);
   });
 
   it('never flags lifetime subs as overdue', () => {
@@ -123,5 +127,42 @@ describe('buildNotifications — free trials', () => {
   it('a cancelled trial gets no notices', () => {
     freezeToday('2026-07-05');
     expect(kinds([trialSub({ status: 'cancelled' })])).toEqual([]);
+  });
+});
+
+describe('buildNotifications — promotional pricing', () => {
+  const promoSub = (o: Partial<Subscription> = {}) =>
+    mkSub({ start_date: '2026-12-01', cost: 20, promo_cost: 5, promo_end_date: '2027-03-01', ...o });
+
+  it('uses promo_cost in mid-promo renewal and overdue notices', () => {
+    freezeToday('2026-12-28'); // 2026-12-01 unpaid (overdue) + 2027-01-01 renews in 4d (both $5)
+    const notes = buildNotifications([promoSub()], new Set());
+    const overdue = notes.find(n => n.kind === 'overdue')!;
+    const renewal = notes.find(n => n.kind === 'renewal')!;
+    expect(overdue.detail).toContain('$5.00');
+    expect(renewal.detail).toContain('$5.00');
+  });
+
+  it('emits a promo step-up notice before full price kicks in, keeping the same id on the step-up day', () => {
+    const paidPromo = new Set([
+      cycleKey('sub-1', '2026-12-01'),
+      cycleKey('sub-1', '2027-01-01'),
+      cycleKey('sub-1', '2027-02-01'),
+    ]);
+    freezeToday('2027-02-25'); // 4 days before 2027-03-01
+    const before = buildNotifications([promoSub()], paidPromo);
+    expect(before.map(n => n.kind)).toEqual(['promo']);
+    expect(before[0].id).toBe('promo:sub-1:2027-03-01');
+    expect(before[0].title).toBe('Test promo ends in 4 days');
+    expect(before[0].detail).toBe('$5.00 → $20.00 · monthly from 1 Mar 2027');
+
+    // On 2027-03-01 while unpaid, id stays `promo:sub-1:2027-03-01` (no duplicate send/re-pop)
+    freezeToday('2027-03-01');
+    const onDay = buildNotifications([promoSub()], paidPromo);
+    expect(onDay.map(n => n.id)).toEqual(['promo:sub-1:2027-03-01']);
+
+    // Once 2027-03-01 is paid, notice clears
+    const paidMarch = new Set([...paidPromo, cycleKey('sub-1', '2027-03-01')]);
+    expect(buildNotifications([promoSub()], paidMarch)).toEqual([]);
   });
 });
